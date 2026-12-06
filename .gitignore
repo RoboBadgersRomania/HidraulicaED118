@@ -1,0 +1,16 @@
+# MATLAB / Simulink
+*.asv
+*.autosave
+*.slxc
+slprj/
+
+# Python
+__pycache__/
+*.pyc
+venv/
+
+# Logs
+jurnal/
+
+# Claude Code (local)
+.claude/settings.local.json

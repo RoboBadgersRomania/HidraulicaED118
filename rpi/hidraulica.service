@@ -1,0 +1,14 @@
+[Unit]
+Description=Hidraulica I/O (UART + relee + UDP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lab
+WorkingDirectory=/home/lab/hidraulica
+ExecStart=/home/lab/hidraulica/venv/bin/python /home/lab/hidraulica/hidraulica.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
