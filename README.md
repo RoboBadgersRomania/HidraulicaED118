@@ -56,7 +56,9 @@ This is what makes the software anchor (stop and hold) possible.
 │   ├── creeaza_model_hidraulica.m # generates the Simulink model reglare_hidraulica.slx
 │   └── analiza_jurnal.m           # plots the log of a Simulink run
 └── arduino/
-    └── README.md                  # UNO sketch description (sketch to be added)
+    ├── README.md                  # UNO sketch description
+    └── senzor_uart/
+        └── senzor_uart.ino        # Sharp IR sensor: median + EMA, sends "xx.x\n" to the RPi
 ```
 
 > Source code identifiers and comments are in Romanian (e.g. `SUS` = UP, `JOS` = DOWN,
@@ -77,11 +79,12 @@ This is what makes the software anchor (stop and hold) possible.
 ### Distance sensor
 
 - **Sharp GP2Y0A21YK0F** (IR, analog output), read by an **Arduino UNO** on **A0**.
-- The UNO filters the readings (**median + EMA**) and sends one line `xx.x\n` per sample
+- The UNO filters the readings (**median of 9 samples + EMA, α = 0.4**), converts them to distance
+  (`d = 29.988 · V^(−1.173)`) and sends one line `xx.x\n` per sample, ~37 lines/s
   (distance in **sensor cm**).
 - Link: **9600 baud**, `SoftwareSerial` on UNO pins **2 (RX) / 3 (TX)**.
-- UNO TX → **1 kΩ / 2 kΩ divider** (5 V → 3.3 V) → RPi **GPIO15 (RXD)**. **Common GND.**
-- The sketch is not in the repository yet – see [`arduino/README.md`](arduino/README.md).
+- UNO pin 3 (TX) → **1 kΩ / 2 kΩ divider** (5 V → 3.3 V) → RPi **GPIO15 (RXD)**; UNO pin 2 (RX) ← RPi **GPIO14 (TXD)** (direct). **Common GND.**
+- Sketch and details: [`arduino/`](arduino/README.md).
 
 ### Outputs
 
@@ -402,10 +405,9 @@ Reference 10 ruler cm, starting from ~15.8 ruler cm:
 2. **Low-speed mode**: an extra relay that switches the frequency converter to **25 Hz** for a slow approach over
    the last 1–2 cm, then anchor. The controller will get more command levels.
 3. **Recalibrate** the sensor → ruler relation.
-4. Add the **Arduino sketch** to `arduino/`.
-5. **Hardware interlock** (relay NC contacts) and **emergency-stop button**.
-6. Commit the generated **`reglare_hidraulica.slx`** once validated.
-7. **RBS identification** (random binary sequence) from Simulink.
+4. **Hardware interlock** (relay NC contacts) and **emergency-stop button**.
+5. Commit the generated **`reglare_hidraulica.slx`** once validated.
+6. **RBS identification** (random binary sequence) from Simulink.
 
 ## History
 
