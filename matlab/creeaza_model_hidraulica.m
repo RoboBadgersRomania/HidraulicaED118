@@ -7,6 +7,9 @@ RPI = '192.168.1.101';
 Ts  = 0.1;
 A   = 0.80688;  B = -22.5008;    % rigla = A*senzor + B (5-point fit, new UNO firmware, 12 Dec 2026)
 REF_INITIAL = 10;                % cm pe rigla (cursa masurata: 4 ... 19.5 cm)
+% Controller copied into the block: 'regulator' (default) or 'regulator_mpc'. To choose:
+%   >> REGULATOR = 'regulator_mpc'; creeaza_model_hidraulica
+if ~exist('REGULATOR', 'var') || isempty(REGULATOR), REGULATOR = 'regulator'; end
 
 % ---------------- model nou ----------------
 if bdIsLoaded(mdl), close_system(mdl, 0); end
@@ -55,7 +58,7 @@ bloc(mdl, 'simulink/Math Operations/Gain', 'r_gain', [220 40 270 70], 'Gain', nu
 bloc(mdl, 'simulink/User-Defined Functions/MATLAB Function', 'Regulator', [520 60 680 160]);
 rt = sfroot;
 ch = rt.find('-isa', 'Stateflow.EMChart', 'Path', [mdl '/Regulator']);
-ch.Script = codRegulator();
+ch.Script = codRegulator(REGULATOR);
 
 bloc(mdl, 'simulink/Math Operations/Gain', 'y_gain', [300 300 350 330], 'Gain', num2str(A, 10));
 bloc(mdl, 'simulink/Math Operations/Bias', 'y_bias', [380 300 430 330], 'Bias', num2str(B, 10));
@@ -96,9 +99,10 @@ for k = 1:size(L, 1)
 end
 
 save_system(mdl);
-fprintf('\nModel "%s.slx" creat.\n', mdl);
+fprintf('\nModel "%s.slx" creat, regulator: %s.m\n', mdl, REGULATOR);
+clear REGULATOR       % the default applies again at the next run
 fprintf('Referinta: dublu-click pe blocul Referinta (cm pe rigla), se poate schimba in timpul rularii.\n');
-fprintf('Jurnal dupa oprire: analiza_jurnal  [r_s y u u_aplicat locked stale]\n\n');
+fprintf('Jurnal dupa oprire: analiza_jurnal  [r_s y u u_aplicat faza stale]\n\n');
 
 % =================== functii ajutatoare ===================
 function bloc(mdl, sursa, nume, poz, varargin)
@@ -142,15 +146,15 @@ function alege(blk, param, cauta)
     end
 end
 
-function s = codRegulator()
-    % codul regulatorului se tine in regulator.m (langa acest script)
+function s = codRegulator(nume)
+    % codul regulatorului se tine in <nume>.m (langa acest script)
     d = fileparts(mfilename('fullpath'));
     if isempty(d)   % e.g. run section by section: mfilename is empty, use the path instead
         d = fileparts(which('creeaza_model_hidraulica'));
     end
-    f = fullfile(d, 'regulator.m');
+    f = fullfile(d, [nume '.m']);
     if ~isfile(f)
-        error('Nu gasesc regulator.m in "%s". Trebuie sa fie in acelasi folder cu creeaza_model_hidraulica.m.', d);
+        error('Nu gasesc %s.m in "%s". Trebuie sa fie in acelasi folder cu creeaza_model_hidraulica.m.', nume, d);
     end
     s = fileread(f);
 end

@@ -55,6 +55,11 @@ This is what makes the software anchor (stop and hold) possible.
 ├── matlab/
 │   ├── test_hidraulica.m          # open-loop test over UDP (UP 5 s, pause, DOWN 5 s) + RTT statistics
 │   ├── regulator.m                # controller code (PID + two-speed approach + anchor), copied into the model
+│   ├── regulator_mpc.m            # alternative controller: finite-set MPC on the identified model + anchor
+│   ├── rig_hidraulica.m           # UDP link for MATLAB scripts (safety checks, 10 Hz log)
+│   ├── identifica_hidraulica.m    # open-loop pulse experiment for identification
+│   ├── model_hidraulica.m         # grey-box model fit from an identification run
+│   ├── bucla_udp.m                # closed loop over UDP without Simulink (controller comparison)
 │   ├── creeaza_model_hidraulica.m # generates the Simulink model reglare_hidraulica.slx
 │   └── analiza_jurnal.m           # plots the log of a Simulink run
 ├── arduino/
@@ -335,6 +340,12 @@ From the folder where the model should be created:
 >> creeaza_model_hidraulica
 ```
 
+To use the MPC controller instead of the default one:
+
+```matlab
+>> REGULATOR = 'regulator_mpc'; creeaza_model_hidraulica
+```
+
 This (re)creates `reglare_hidraulica.slx`: fixed-step discrete solver, `Ts = 0.1 s`, infinite stop time,
 simulation pacing at real time, UDP Send/Receive blocks configured for the RPi (little-endian),
 the reference conversion (ruler → sensor cm), the `Regulator` MATLAB Function block (its code is copied from
@@ -348,7 +359,7 @@ Open the model and press **Run**. The Scope shows:
 
 1. reference and position (ruler cm),
 2. controller command `u` and command applied by the RPi,
-3. anchor state (`locked`).
+3. anchor phase (`faza`: 0 FREE, 1 SETTLE, 2 CORRECT, 3 LOCKED).
 
 ### 4. Change the reference
 
@@ -364,7 +375,25 @@ After stopping the simulation (the `out` variable must be in the workspace):
 >> analiza_jurnal
 ```
 
-Log columns: `[r_s y u u_applied locked stale]` (`r_s` and `y` in sensor cm; plotted in ruler cm).
+Log columns: `[r_s y u u_applied faza stale]` (`r_s` and `y` in sensor cm; plotted in ruler cm).
+
+### 6. Identification and controller comparison without Simulink
+
+These functions talk to the RPi directly over UDP (`rig_hidraulica.m`) and run the **same controller code** as the
+Simulink block, so experiments can be scripted. They refuse to start while the RPi is in REMOTE mode (Simulink or
+another client running) or has a latched STOP; they use soft stroke limits (4.8 … 18.8 ruler cm), stop on lost
+packets / stale sensor / STOP pressed on the web page, and send `u = 0` on exit (also on Ctrl+C).
+Logs are saved in `jurnal/` (git-ignored).
+
+```matlab
+>> rez = identifica_hidraulica();          % ~4 min: 28 pulses from rest, both directions, 25 and 60 Hz
+>> m = model_hidraulica(rez);              % grey-box model fit, prints the parameters for regulator_mpc.m
+>> bucla_udp('regulator',     [6 15 10 15 6], 20)   % closed loop, 20 s per reference
+>> bucla_udp('regulator_mpc', [6 15 10 15 6], 20)
+```
+
+`bucla_udp` prints, for every reference, the final position (median of the last 1 s, from the sensor), the
+error, the time until LOCKED, the number of corrections and the overshoot.
 
 ## Controller
 
@@ -385,25 +414,61 @@ generated model is lost at the next regeneration.
   pushing the piston in the old direction, away from the reference, until e ≈ −2.9 sensor cm.
 - **`SEMN = +1`**: UP increases the distance read by the sensor (verified experimentally).
 
-### Two-speed approach (direction-dependent)
+### Two-speed approach
 
-- While the piston moves **UP** and |e| < **`ZONA_SUS` = 1.4 sensor cm** (~1.1 ruler cm), or moves **DOWN** and
-  |e| < **`ZONA_JOS` = 2.8 sensor cm** (~2.3 ruler cm), the slow mode is switched on.
+- When |e| < **`ZONA_SUS` = `ZONA_JOS` = 3.7 sensor cm** (~3 ruler cm), in either direction, the slow mode is
+  switched on. (The zones were 1.4 / 2.8 sensor cm until the first test of the post-stop correction: the piston
+  still overshot by ~1.7 ruler cm when moving DOWN towards 6 cm.)
 - The slow mode is **latched** (persistent `lent`): while it is on, the command is **±0.5 (25 Hz)** whatever |e|
   does – sensor noise around the zone limit or an overshoot cannot switch back to 60 Hz. It is cleared only when
   the **anchor locks** or on a **new reference**.
 - Before the slow mode is switched on the command is **±1 (60 Hz)**.
 - When the controller asks for a reversal (e.g. after an overshoot), the RPi enforces a **0.5 s pause** at 0
   first (see [Safety](#safety)); the controller is not aware of it and simply sees `u_applied = 0`.
-- The DOWN zone is larger because at 60 Hz the piston slides much further after stopping when moving down
-  (see [Measurements](#measurements)).
+- `ZONA_SUS` and `ZONA_JOS` are kept as separate parameters, so the two directions can be tuned independently.
 
-### Anchor (FREE / LOCKED hybrid automaton)
+### Anchor with post-stop correction (FREE / SETTLE / CORRECT / LOCKED)
 
-- **FREE → LOCKED** when |e| ≤ **0.4 sensor cm** (`PRAG_LOCK`): `u = 0`, integrator reset.
-- **LOCKED → FREE** only on a **new reference**.
-- There is intentionally **no breakout on error**: the piston is hydraulically locked, so the only thing that
-  could trigger it is sensor noise.
+The second output of the block is the anchor phase: **0 FREE, 1 SETTLE, 2 CORRECT, 3 LOCKED**.
+
+- **FREE → SETTLE** (`u = 0`, integrator reset, slow mode cleared) **early, by the expected slide after stop**:
+  when moving **UP**, at e ≤ **`ANTICIP_SUS` = 0.4 sensor cm**; when moving **DOWN**, at |e| ≤
+  **`ANTICIP_JOS` = 1.8 sensor cm** (~1.5 ruler cm – measured DOWN slide 1.3–1.7 ruler cm even at 25 Hz);
+  in any case at |e| ≤ `PRAG_LOCK` = 0.4. Consequence: a DOWN step smaller than ~1.5 ruler cm does not move.
+- **SETTLE:** `u = 0` for **`N_SETTLE` = 10 samples (1 s)** – dead time plus slide – then the position is the
+  **median of the last `N_MED` = 5 samples** (a single sensor glitch does not count).
+  - |e_med| ≤ **`TOL` = 2.5 sensor cm** (~2 ruler cm) → **LOCKED**;
+  - otherwise → **CORRECT** (at most **`MAX_CORR` = 3** times per reference, then LOCKED anyway).
+- **CORRECT:** **±0.5 (25 Hz)** towards the reference for at least **`N_PULS` = 2 samples**, until the error drops
+  below `ANTICIP_SUS` / `ANTICIP_JOS`, with a **5 s** timeout (`N_CORR_MAX`); then back to SETTLE. A correction in
+  the opposite direction starts ≥ 1 s after the stop, so the RPi reversal pause (0.5 s) is already over.
+- **Why `TOL` is large:** on the setup, every correction move started from rest moved the piston **~1.5–2 ruler
+  cm** (both directions, even at 25 Hz), so corrections only make sense for gross errors. With `TOL` = 0.3 they
+  hunted around the target (e.g. 10.5 → 8.5 → 10.5 cm). The precision comes from the early stop instead.
+- **LOCKED → FREE** only on a **new reference**. Invalid / stale data while settling restarts the settling time.
+- There is intentionally **no breakout on error once LOCKED**: the piston is hydraulically locked, so the only
+  thing that could trigger it is sensor noise.
+- First tests on the setup (12 December 2026, 3 ruler cm slow zone, before the DOWN early stop): UP steps land
+  within ~0.1 cm (6 → 15 ended at ~15.1 without correction); DOWN steps slid 1.3–1.7 cm past the reference.
+  `ANTICIP_JOS` and `TOL` were set from these runs; first validation in the
+  [controller comparison](#controller-comparison-12-december-2026-bucla_udp-2--6-15-10-15-6-ruler-cm-20-s-per-step).
+
+### Alternative: MPC (`regulator_mpc.m`)
+
+A finite-set model predictive controller with the same interface (`[u, faza] = regulator_mpc(r, y, stale)`),
+selected with `REGULATOR = 'regulator_mpc'` before `creeaza_model_hidraulica`:
+
+- **Model** (identified with `identifica_hidraulica` + `model_hidraulica`, sensor cm, Ts = 0.1 s): dead time `TD`,
+  a target speed per command level, first-order speed response with separate rates for speeding up and for slowing
+  down (UP / DOWN).
+- **Plans:** every 0.1 s, "±1 (60 Hz) for k1 samples, then ±0.5 (25 Hz) for k2 samples, then 0" towards the
+  reference (k1 ≤ 60, k2 from a set of 17 values). Each plan is simulated until the piston stops.
+- **Cost:** `(y_final − r)² + (KAPPA·coast)² + RHO·duration` – the second term penalises stopping from high speed,
+  because the coast distance after the stop is the least repeatable part.
+- **Receding horizon:** the first command of the best plan is applied. When the best plan is "stop now", the anchor
+  takes over (SETTLE 1 s, median of 5 samples, LOCKED, or a new MPC move if |e| > `TOL` = 0.5 sensor cm, at most
+  `MAX_CORR` = 2 times). The RPi reversal pause is mirrored inside, so the model sees the commands really applied.
+- Cost per call: ~0.5 ms in MATLAB (interpreted), well within the 0.1 s step.
 
 ### Protection
 
@@ -476,28 +541,62 @@ Reference 10 ruler cm, starting from ~15.8 ruler cm:
   at low speed.
 - A sensor glitch while the piston was anchored was correctly ignored by the anchor.
 
+### Identification (12 December 2026, `identifica_hidraulica`, 28 pulses from rest)
+
+- **Moves from rest are poorly repeatable.** The same command gives very different displacements:
+  +0.5 for 0.5 s → −0.16 or +1.84 sensor cm; −0.5 for 0.5 s → −1.73 or −5.04 sensor cm.
+- **DOWN at 25 Hz from rest** starts with a fast drop (~5–6 ruler cm/s, like 60 Hz) for ~0.6–0.8 s of variable
+  length, then continues at ~1.5 ruler cm/s. This is why a correction move from rest is ~1.5–2 cm.
+- **UP at 25 Hz from rest:** the dead time varies from ~0.3 s to more than 0.5 s (a 0.5 s pulse may not move the
+  piston at all), and the piston keeps moving up to ~1 s after the stop.
+- A 0.2 s pulse at 25 Hz UP did not move the piston in one test and moved it +0.4…+0.7 cm in others.
+- Grey-box fit (all pulses): `TD` = 1 sample, speeds −6.88 / −3.02 / +1.64 / +4.20 sensor cm/s for −1 / −0.5 /
+  +0.5 / +1, `A_ACC` = 1.0, `A_DEC_SUS` = 0.67, `A_DEC_JOS` = 0.41; rms fit error **0.84 sensor cm** – limited by
+  the non-repeatable starts, not by the model structure.
+- 61 of 2036 UDP replies were lost (3 %), RTT up to 200 ms.
+
+### Controller comparison (12 December 2026, `bucla_udp`, 2 × [6 15 10 15 6] ruler cm, 20 s per step)
+
+`regulator.m` with the 3 cm slow zone, `ANTICIP_JOS` = 1.8 and `TOL` = 2.5, versus `regulator_mpc.m` with the
+identified model. Errors from the sensor (ruler cm, through the calibration line):
+
+| Controller      | mean \|e\| | rms  | max \|e\| | mean time to LOCKED | corrections |
+|-----------------|-----------|------|-----------|---------------------|-------------|
+| `regulator`     | 0.31      | 0.40 | **0.89**  | **3.1 s**           | 0 / 10      |
+| `regulator_mpc` | 0.30      | **0.32** | **0.48** | 4.1 s            | 5 / 10      |
+
+- `regulator`: UP steps +0.09…+0.21; DOWN to 10 always ~−0.5; DOWN to 6 −0.14…−0.26 with one −0.89.
+- `regulator_mpc`: no outlier, but a **systematic bias**: UP +0.26…+0.30, DOWN to 6 −0.21…−0.27, DOWN to 10
+  +0.47 (stops short). The bias depends on the direction and on the position, so a constant offset cannot
+  remove it.
+- With 10 steps per controller the mean error is the same; the MPC is more consistent (no outlier) but ~1 s
+  slower. Neither reaches the ~0.1 cm level: the non-repeatable start/stop behaviour above sets the limit.
+
 ## Known issues / TODO
 
-1. **Direction-dependent early stop:** largely solved by the slow zones. Still to do: measure the **slide after
-   stopping at 25 Hz** in both directions and tune **`ZONA_SUS` / `ZONA_JOS`**.
-2. **Validate the slow zones** with steps in both directions (**6 → 15 → 10 → 15 → 6** ruler cm).
-3. **`test_hidraulica.m` is a script**, so on Ctrl+C the `onCleanup` does not send `u = 0` (the 0.3 s watchdog
+1. **Early stop:** `ANTICIP_JOS` = 1.8 still leaves DOWN steps ~0.2–0.5 cm below the reference (see the
+   controller comparison) – try ~2.2. `ANTICIP_SUS` = 0.4 is fine (UP +0.1…+0.2).
+2. **Find the cause of the fast start when moving DOWN from rest** (and of the variable UP dead time): watch the
+   VFD display during a short 25 Hz pulse from rest (does it start at 60 Hz, or ramp?), check the VFD start /
+   acceleration parameters and whether the 25 Hz input is read before RUN. Fixing this would make short
+   correction moves predictable and help both controllers more than any tuning.
+3. **MPC model:** the speeds are in sensor cm/s, but sensor cm are not linear in the real distance (see the
+   calibration residuals), so the speeds depend on the position; a model in ruler cm, or per-zone speeds, may
+   remove the position-dependent bias of `regulator_mpc`.
+4. **`test_hidraulica.m` is a script**, so on Ctrl+C the `onCleanup` does not send `u = 0` (the 0.3 s watchdog
    covers this) and the `udpport` object stays in the workspace and keeps port 5006 busy; run `clear curatare u`
    before Simulink. Candidate for conversion into a function.
-4. **Calibration at 10 cm:** the 10 cm point has the largest residual (−0.42 cm). Repeat it approaching from
+5. **Calibration at 10 cm:** the 10 cm point has the largest residual (−0.42 cm). Repeat it approaching from
    below to see whether it is reproducible; if it is, consider a lookup table through the measured points instead
    of the line (needs changes in the web page, the Simulink model and `analiza_jurnal.m`).
-5. **Hardware interlock** (relay NC contacts) and **emergency-stop button**.
-6. Commit the generated **`reglare_hidraulica.slx`** once validated.
-7. **RBS identification** (random binary sequence) from Simulink.
-8. **Measure the UNO internal reference:** `VREF = 1.100` V in the sketch is nominal. The ATmega328P internal
+6. **Hardware interlock** (relay NC contacts) and **emergency-stop button**.
+7. Commit the generated **`reglare_hidraulica.slx`** once validated.
+8. **RBS identification** (random binary sequence) from Simulink.
+9. **Measure the UNO internal reference:** `VREF = 1.100` V in the sketch is nominal. The ATmega328P internal
    reference varies from chip to chip (~1.0–1.2 V), and a 1 % error in `VREF` gives ~1.2 % error in distance.
    Measure the **AREF pin** with a multimeter (with the new firmware running) and put the value in `VREF`.
    The new firmware reads ~0.936× the old values at both ends, which suggests a real reference of ~1.04 V if the
    old 5 V reference was exact. Changing `VREF` requires a new calibration (A, B).
-9. **Re-tune the controller thresholds for the new "sensor cm":** `ZONA_SUS`, `ZONA_JOS` and `PRAG_LOCK` are in
-   sensor cm. The new firmware reads ~0.936× the old values, so the same thresholds now cover ~7 % more physical
-   distance than with the old firmware (1.4 / 2.8 / 0.4 sensor cm ≈ 1.13 / 2.26 / 0.32 ruler cm).
 
 ## History
 
