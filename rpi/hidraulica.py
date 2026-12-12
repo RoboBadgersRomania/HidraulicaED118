@@ -35,7 +35,7 @@ REPLY_PORT  = 5006    # RPi -> PC
 WATCHDOG_S  = 0.3     # fara comanda UDP -> tot OFF
 MAX_ON_S    = 15.0    # limita in modul MANUAL
 REVERS_S    = 0.5     # mandatory pause at 0 before reversing direction
-RIGLA_A, RIGLA_B = 0.71429, -21.71429   # rigla = A*senzor + B (calibrare veche, de refacut)
+RIGLA_A, RIGLA_B = 0.80688, -22.5008    # ruler = A*sensor + B (5-point fit, new UNO firmware, 12 Dec 2026)
 # ======================================================
 
 ON, OFF = (GPIO.LOW, GPIO.HIGH) if ACTIVE_LOW else (GPIO.HIGH, GPIO.LOW)

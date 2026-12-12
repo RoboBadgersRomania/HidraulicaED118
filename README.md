@@ -353,7 +353,7 @@ Open the model and press **Run**. The Scope shows:
 ### 4. Change the reference
 
 Double-click the **`Referinta`** block and enter the new value in **ruler cm**
-(stroke ≈ 3.3 … 18 cm). It can be changed while the model is running; a new reference
+(stroke **4 … 19.5 cm**). It can be changed while the model is running; a new reference
 releases the anchor.
 
 ### 5. Analyse the log
@@ -387,8 +387,8 @@ generated model is lost at the next regeneration.
 
 ### Two-speed approach (direction-dependent)
 
-- While the piston moves **UP** and |e| < **`ZONA_SUS` = 1.4 sensor cm** (~1 ruler cm), or moves **DOWN** and
-  |e| < **`ZONA_JOS` = 2.8 sensor cm** (~2 ruler cm), the slow mode is switched on.
+- While the piston moves **UP** and |e| < **`ZONA_SUS` = 1.4 sensor cm** (~1.1 ruler cm), or moves **DOWN** and
+  |e| < **`ZONA_JOS` = 2.8 sensor cm** (~2.3 ruler cm), the slow mode is switched on.
 - The slow mode is **latched** (persistent `lent`): while it is on, the command is **±0.5 (25 Hz)** whatever |e|
   does – sensor noise around the zone limit or an overshoot cannot switch back to 60 Hz. It is cleared only when
   the **anchor locks** or on a **new reference**.
@@ -416,12 +416,32 @@ generated model is lost at the next regeneration.
 - The controller works in **sensor cm**. The reference is given in **ruler cm** and converted with
 
   ```
-  ruler = 0.71429 · sensor − 21.71429
+  ruler = 0.80688 · sensor − 22.5008
   ```
 
-- This is an **old two-point calibration** (sensor 36 → ruler 4, sensor 57 → ruler 19) and **must be redone**.
-  The same constants appear in `hidraulica.py` (`RIGLA_A`, `RIGLA_B`), `creeaza_model_hidraulica.m` and
-  `analiza_jurnal.m`.
+- The same constants appear in `hidraulica.py` (`RIGLA_A`, `RIGLA_B`), `creeaza_model_hidraulica.m` and
+  `analiza_jurnal.m`. After changing them: redeploy `hidraulica.py` and regenerate the Simulink model.
+
+#### Calibration of 12 December 2026 (new UNO firmware, `VREF` = 1.100 nominal)
+
+Piston stopped at 5 positions read on the physical ruler; sensor value = mean of 300 lines of
+`scripts/masoara_senzor.ps1`. **Least-squares line** through all 5 points:
+
+| Ruler [cm] | Sensor [cm] | Std. dev. [sensor cm] | Line [ruler cm] | Residual [cm] |
+|------------|-------------|-----------------------|-----------------|---------------|
+| 4.0 (bottom end) | 33.253 | 0.109 | 4.33  | +0.33 |
+| 6.0        | 35.162      | 0.026                 | 5.87            | −0.13 |
+| 10.0       | 39.762      | 0.187                 | 9.58            | −0.42 |
+| 15.0       | 46.734      | 0.111                 | 15.21           | +0.21 |
+| 19.5 (top end) | 52.064  | 0.130                 | 19.51           | +0.01 |
+
+- Max residual **0.42 cm**, rms **0.26 cm** – this is the absolute accuracy in ruler cm.
+- A line through the two ends only (A = 0.82399, B = −23.400) is exact at the ends but off by −0.64 cm at 10 cm;
+  a quadratic fit does not help (max residual still ~0.34 cm).
+- The previous constants (0.71429, −21.71429, old two-point calibration sensor 36 → 4, 57 → 19) gave
+  **2.0 … 15.5 ruler cm** for the stroke with the new firmware (3.6 … 18.1 with the old one).
+- The calibration is valid for the current sketch. **If `VREF` is changed in the sketch, recalibrate**
+  (a wrong `VREF` scales all distances by a constant factor, which A and B absorb).
 
 ## Measurements
 
@@ -464,18 +484,20 @@ Reference 10 ruler cm, starting from ~15.8 ruler cm:
 3. **`test_hidraulica.m` is a script**, so on Ctrl+C the `onCleanup` does not send `u = 0` (the 0.3 s watchdog
    covers this) and the `udpport` object stays in the workspace and keeps port 5006 busy; run `clear curatare u`
    before Simulink. Candidate for conversion into a function.
-4. **Recalibrate** the sensor → ruler relation.
+4. **Calibration at 10 cm:** the 10 cm point has the largest residual (−0.42 cm). Repeat it approaching from
+   below to see whether it is reproducible; if it is, consider a lookup table through the measured points instead
+   of the line (needs changes in the web page, the Simulink model and `analiza_jurnal.m`).
 5. **Hardware interlock** (relay NC contacts) and **emergency-stop button**.
 6. Commit the generated **`reglare_hidraulica.slx`** once validated.
 7. **RBS identification** (random binary sequence) from Simulink.
 8. **Measure the UNO internal reference:** `VREF = 1.100` V in the sketch is nominal. The ATmega328P internal
    reference varies from chip to chip (~1.0–1.2 V), and a 1 % error in `VREF` gives ~1.2 % error in distance.
    Measure the **AREF pin** with a multimeter (with the new firmware running) and put the value in `VREF`.
-9. **Sensor noise *after*:** repeat `scripts/masoara_senzor.ps1` with the new firmware in the same positions
-   (piston UP / DOWN) and compare with the *before* table in [`arduino/README.md`](arduino/README.md#noise-measurement).
-10. **Check the ruler ↔ sensor calibration (A, B) with the new firmware** – the "sensor cm" unit may have shifted
-    (with the piston DOWN the new firmware reads ~33.4 sensor cm vs. 35.43 with the old one, before setting the
-    real `VREF`). Ideally do a multi-point recalibration using the `adc` column of the debug output.
+   The new firmware reads ~0.936× the old values at both ends, which suggests a real reference of ~1.04 V if the
+   old 5 V reference was exact. Changing `VREF` requires a new calibration (A, B).
+9. **Re-tune the controller thresholds for the new "sensor cm":** `ZONA_SUS`, `ZONA_JOS` and `PRAG_LOCK` are in
+   sensor cm. The new firmware reads ~0.936× the old values, so the same thresholds now cover ~7 % more physical
+   distance than with the old firmware (1.4 / 2.8 / 0.4 sensor cm ≈ 1.13 / 2.26 / 0.32 ruler cm).
 
 ## History
 

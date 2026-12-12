@@ -94,7 +94,26 @@ Old firmware: 5 V reference, median of 9 consecutive samples, EMA α = 0.4, one 
 
 At the top most values are within 55.6…55.9; the peak-to-peak comes from a few low outliers (8 of 300 below 55.1).
 
-The *after* measurement (new firmware, same positions) is still to be done – see TODO.
+### After (new firmware, 12 December 2026)
+
+Same script, same end positions (ruler **19.5 cm** UP, **4.0 cm** DOWN):
+
+| Position | Mean [sensor cm] | Std. dev. [cm] | Peak-to-peak [cm] | Valid lines |
+|----------|------------------|----------------|-------------------|-------------|
+| UP       | 52.06            | 0.130          | 0.71 (51.58 … 52.29) | 300 / 300 |
+| DOWN     | 33.25            | 0.109          | 0.59 (32.81 … 33.40) | 300 / 300 |
+
+The "sensor cm" unit changed (nominal `VREF`), so compare in **ruler cm**, each firmware with its own
+two-point calibration (old: A = 0.76445, new: A = 0.82399):
+
+| Position | Std. dev. before → after [ruler cm] | Peak-to-peak before → after [ruler cm] |
+|----------|-------------------------------------|----------------------------------------|
+| UP       | 0.166 → **0.107** (−35 %)           | 1.30 → **0.59**                        |
+| DOWN     | 0.073 → 0.090                       | 0.54 → 0.49                            |
+
+The new firmware clearly helps at the top of the stroke (where the sensor is least sensitive); at the bottom the
+noise was already low and did not improve. The calibration points are in the main
+[README](../README.md#calibration-of-12-december-2026-new-uno-firmware-vref--1100-nominal).
 
 ## Upload
 

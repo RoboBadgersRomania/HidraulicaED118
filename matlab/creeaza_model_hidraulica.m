@@ -5,8 +5,8 @@
 mdl = 'reglare_hidraulica';
 RPI = '192.168.1.101';
 Ts  = 0.1;
-A   = 0.71429;  B = -21.71429;   % rigla = A*senzor + B
-REF_INITIAL = 10;                % cm pe rigla (cursa masurata: ~3.5 ... 18 cm)
+A   = 0.80688;  B = -22.5008;    % rigla = A*senzor + B (5-point fit, new UNO firmware, 12 Dec 2026)
+REF_INITIAL = 10;                % cm pe rigla (cursa masurata: 4 ... 19.5 cm)
 
 % ---------------- model nou ----------------
 if bdIsLoaded(mdl), close_system(mdl, 0); end
