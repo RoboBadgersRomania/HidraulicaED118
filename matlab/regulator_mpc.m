@@ -1,4 +1,4 @@
-function [u, faza_out] = regulator_mpc(r, y, stale)
+function [u, faza_out, prag] = regulator_mpc(r, y, stale)
 % Finite-set MPC (command levels -1, -0.5, 0, +0.5, +1) + anchor. Units: sensor cm.
 % Same interface as regulator.m. creeaza_model_hidraulica.m copies it into the MATLAB Function
 % block when REGULATOR = 'regulator_mpc'.
@@ -85,6 +85,7 @@ end
 v = vitezaUrm(v, V(round(2*hist(TD)) + 3), A_ACC, A_DEC_SUS, A_DEC_JOS);
 hist(2:end) = hist(1:end-1); hist(1) = u;
 faza_out = faza;
+prag = NaN;                   % no local stop threshold for the RPi (see regulator.m)
 end
 
 % ======================================================================

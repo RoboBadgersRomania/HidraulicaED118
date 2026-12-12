@@ -1,7 +1,9 @@
-function [u, faza_out] = regulator(r, y, stale)
+function [u, faza_out, prag] = regulator(r, y, stale)
 % PID cu comanda {-1,-0.5,0,+0.5,+1} + ancora FREE/SETTLE/CORRECT/LOCKED. Unitati: cm senzor.
 % |u| = 1 -> 60 Hz, |u| = 0.5 -> 25 Hz (releul de viteza de pe RPi).
 % Codul e copiat in blocul MATLAB Function de creeaza_model_hidraulica.m.
+% prag: local stop threshold sent to the RPi (sensor cm, NaN = none): the RPi stops by itself at the
+% first sensor value at/past it (~22 Hz), up to 0.1 s before this 10 Hz loop would. Assumes SEMN = 1.
 Kp = 0.3083; Ki = 0.2270; Kd = 0.0460; Ts = 0.1;
 PRAG_LOCK = 0.4;   % |e| sub prag -> LOCKED
 PRAG_U    = 0.1;   % prag cuantizare comanda
@@ -18,7 +20,7 @@ MAX_CORR    = 3;    % max correction moves per reference, then LOCKED anyway
 N_PULS      = 2;    % minimum correction move (samples at 25 Hz)
 N_CORR_MAX  = 50;   % correction timeout (5 s)
 ANTICIP_SUS = 0.4;  % early stop when moving UP: stop when e <= this (slide after stop, sensor cm)
-ANTICIP_JOS = 1.8;  % early stop when moving DOWN (~1.5 ruler cm: measured slide 1.3-1.7 ruler cm at 25 Hz)
+ANTICIP_JOS = 1.2;  % early stop when moving DOWN (sensor cm), tuned with the local stop on the RPi (1.8 without it)
 
 persistent I e_ant r_ant faza fara_istoric lent k n_corr sens buf
 if isempty(I)
@@ -27,6 +29,7 @@ if isempty(I)
 end
 
 valid = ~stale && isfinite(y) && y >= 4 && y <= 90;   % inainte de primul pachet y = 0
+prag = NaN;
 e = SEMN*(r - y);
 if r ~= r_ant                 % referinta noua -> FREE
     faza = 0; I = 0; r_ant = r; fara_istoric = true; lent = false; k = 0; n_corr = 0;
@@ -67,6 +70,9 @@ else
             u = 0; faza = 1; k = 0;
         else
             u = 0.5*sens;
+            if k >= N_PULS        % the next sample may stop: allow the RPi to stop earlier
+                prag = r - sens*ant;
+            end
         end
     elseif abs(e) <= PRAG_LOCK || (e > 0 && e <= ANTICIP_SUS) || (e < 0 && -e <= ANTICIP_JOS)
         % FREE -> SETTLE, early by the expected slide for the direction (e < 0 = DOWN)
@@ -86,6 +92,11 @@ else
         % anchor locks or the reference changes, so noise cannot toggle 60/25 Hz
         if lent
             u = 0.5*u;
+        end
+        if u > 0                  % same stop conditions as the FREE -> SETTLE test above
+            prag = r - max(ANTICIP_SUS, PRAG_LOCK);
+        elseif u < 0
+            prag = r + max(ANTICIP_JOS, PRAG_LOCK);
         end
     end
     e_ant = e;

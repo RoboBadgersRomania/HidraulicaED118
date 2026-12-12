@@ -9,6 +9,8 @@ A   = 0.80688;  B = -22.5008;    % rigla = A*senzor + B (5-point fit, new UNO fi
 REF_INITIAL = 10;                % cm pe rigla (cursa masurata: 4 ... 19.5 cm)
 % Controller copied into the block: 'regulator' (default) or 'regulator_mpc'. To choose:
 %   >> REGULATOR = 'regulator_mpc'; creeaza_model_hidraulica
+% UDP Send sends [seq u prag]: prag is the controller's local stop threshold (3rd output, NaN = none);
+% it needs the RPi server with local stop support (rpi/hidraulica.py accepts [seq u] and [seq u prag]).
 if ~exist('REGULATOR', 'var') || isempty(REGULATOR), REGULATOR = 'regulator'; end
 
 % ---------------- model nou ----------------
@@ -67,7 +69,7 @@ bloc(mdl, 'simulink/Sinks/Display', 'y_rigla', [480 300 570 330]);
 bloc(mdl, 'simulink/Sources/Digital Clock', 'Ceas', [720 20 760 50], 'SampleTime', num2str(Ts));
 bloc(mdl, 'simulink/Math Operations/Gain', 'seq_gain', [790 20 830 50], 'Gain', num2str(1/Ts));
 bloc(mdl, 'simulink/Math Operations/Rounding Function', 'seq_round', [860 20 900 50], 'Operator', 'round');
-bloc(mdl, 'simulink/Signal Routing/Mux', 'Mux_tx', [950 30 955 100], 'Inputs', '2');
+bloc(mdl, 'simulink/Signal Routing/Mux', 'Mux_tx', [950 30 955 100], 'Inputs', '3');
 
 bloc(mdl, 'simulink/Signal Routing/Mux', 'Mux_ry', [620 280 625 330], 'Inputs', '2');
 bloc(mdl, 'simulink/Signal Routing/Mux', 'Mux_u',  [760 200 765 250], 'Inputs', '2');
@@ -87,6 +89,7 @@ L = { 'UDP Receive/1','Demux/1';   'UDP Receive/2','T_status/1';
       'Regulator/2','Scope/3';
       'Ceas/1','seq_gain/1';       'seq_gain/1','seq_round/1';
       'seq_round/1','Mux_tx/1';    'Regulator/1','Mux_tx/2'; 'Mux_tx/1','UDP Send/1';
+      'Regulator/3','Mux_tx/3';
       'r_gain/1','Mux_log/1';      'Demux/3','Mux_log/2';    'Regulator/1','Mux_log/3';
       'Demux/5','Mux_log/4';       'Regulator/2','Mux_log/5'; 'Demux/4','Mux_log/6';
       'Mux_log/1','Jurnal/1' };

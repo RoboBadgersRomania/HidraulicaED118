@@ -8,8 +8,12 @@ Server I/O pentru instalatia hidraulica (Raspberry Pi Zero 2W).
 - MANUAL: pagina web de service pe portul 5000 (mereu 60 Hz)
 
 Protocol UDP (double, little-endian):
-  PC -> RPi:5005          [seq, u]
+  PC -> RPi:5005          [seq, u]  or  [seq, u, prag]
                           u: +1 SUS 60 Hz, +0.5 SUS 25 Hz, -0.5 JOS 25 Hz, -1 JOS 60 Hz, 0 oprit
+                          prag (optional, sensor cm, NaN = none): local stop threshold. The RPi
+                          stops by itself at the first new sensor value at/past prag in the
+                          direction of u (~22 Hz instead of the 10 Hz PC loop), and keeps that
+                          direction stopped until the PC sends u = 0 or another direction.
   RPi:5005 -> PC:5006     [seq, t_rpi, y_cm, stale, u_aplicat]   (u_aplicat in aceeasi codare)
 """
 import math
@@ -48,7 +52,9 @@ T0 = time.monotonic()
 lock = threading.Lock()
 st = {"u": 0, "lent": False, "t_on": 0.0, "mod": "MANUAL", "t_cmd": 0.0, "pc": None, "rx": 0,
       "stop": False,                     # STOP pressed in REMOTE, latched until the REMOTE watchdog expires
-      "dir_ant": 0, "t_stop": 0.0}       # last non-zero direction and when the output went to 0
+      "dir_ant": 0, "t_stop": 0.0,       # last non-zero direction and when the output went to 0
+      "prag": math.nan,                  # REMOTE local stop threshold (sensor cm), NaN = none
+      "prag_atins": 0}                   # direction stopped by the threshold (latched), 0 = none
 senzor = {"y": None, "t": 0.0}
 
 
@@ -85,6 +91,12 @@ def comanda(u, lent=False):
     st["u"], st["lent"] = u, lent
 
 
+def prag_depasit(d, y):
+    """True if position y (sensor cm) is at/past the local stop threshold for direction d."""
+    p = st["prag"]
+    return math.isfinite(p) and ((d > 0 and y >= p) or (d < 0 and y <= p))
+
+
 def citire():
     y, t = senzor["y"], senzor["t"]
     return y, (y is None or time.monotonic() - t > STALE_S)
@@ -105,6 +117,10 @@ def cititor_serial():
                         continue
                     if DIST_MIN <= v <= DIST_MAX:
                         senzor["y"], senzor["t"] = v, time.monotonic()
+                        with lock:
+                            if st["mod"] == "REMOTE" and st["u"] != 0 and prag_depasit(st["u"], v):
+                                st["prag_atins"] = st["u"]
+                                comanda(0)
         except (serial.SerialException, OSError):
             time.sleep(1)
 
@@ -115,9 +131,13 @@ def server_udp():
     rx.bind(("0.0.0.0", UDP_PORT))
     while True:
         data, addr = rx.recvfrom(64)
-        if len(data) != 16:
+        if len(data) == 16:
+            seq, u = struct.unpack("<2d", data)
+            prag = math.nan
+        elif len(data) == 24:
+            seq, u, prag = struct.unpack("<3d", data)
+        else:
             continue
-        seq, u = struct.unpack("<2d", data)
         a = abs(u) if math.isfinite(u) else 0.0
         y, stale = citire()
         with lock:
@@ -126,6 +146,12 @@ def server_udp():
             # |u| < 0.25 -> oprit;  0.25..0.75 -> 25 Hz;  >= 0.75 -> 60 Hz
             # a latched STOP forces 0 but the session stays REMOTE (t_cmd updated, reply sent)
             d = 0 if (stale or st["stop"] or a < 0.25) else (1 if u > 0 else -1)
+            st["prag"] = prag if math.isfinite(prag) else math.nan
+            if d != st["prag_atins"]:
+                st["prag_atins"] = 0        # u = 0 or another direction releases the local stop
+            if d != 0 and (d == st["prag_atins"] or (y is not None and prag_depasit(d, y))):
+                st["prag_atins"] = d        # threshold reached: keep this direction stopped
+                d = 0
             comanda(d, a < 0.75)
             u_apl = st["u"] * (0.5 if st["lent"] else 1.0)
         # raspunsul pleaca de pe portul 5005 (Simulink UDP Receive filtreaza dupa portul sursa)
@@ -145,6 +171,7 @@ def paznic():
                 comanda(0)
                 st["mod"] = "MANUAL"
                 st["stop"] = False          # Simulink stopped sending: a new session may start
+                st["prag"], st["prag_atins"] = math.nan, 0
             elif st["mod"] == "MANUAL" and st["u"] != 0 and acum - st["t_on"] > MAX_ON_S:
                 comanda(0)
 

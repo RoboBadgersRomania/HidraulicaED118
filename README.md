@@ -90,7 +90,7 @@ This is what makes the software anchor (stop and hold) possible.
 - **Sharp GP2Y0A21YK0F** (IR, analog output), read by an **Arduino UNO** on **A0**.
 - The UNO uses the **internal 1.1 V ADC reference**, filters the readings (**trimmed mean of 32 samples over a
   38 ms window + EMA, α = 0.5**), converts them to distance (`d = 29.988 · V^(−1.173)`) and sends one line
-  `xx.xx\n` per cycle, ~22 lines/s (distance in **sensor cm**).
+  `xx.xx\n` per cycle, **~22 lines/s** (measured: one value every 45 ms, 37–53 ms; distance in **sensor cm**).
 - Out of range (**< 10 or > 80 cm**, or ADC saturated) **nothing is sent**: the RPi marks the sensor stale and
   forces the command to 0.
 - Link: **9600 baud**, `SoftwareSerial` on UNO pins **2 (RX) / 3 (TX)**.
@@ -266,7 +266,7 @@ All values are **IEEE-754 doubles, little-endian**.
 
 | Direction             | Payload                                   | Size     |
 |-----------------------|-------------------------------------------|----------|
-| PC → RPi:**5005**     | `[seq, u]`                                | exactly 16 bytes |
+| PC → RPi:**5005**     | `[seq, u]` or `[seq, u, prag]`            | 16 or 24 bytes |
 | RPi:**5005** → PC:**5006** | `[seq, t_rpi, y_cm, stale, u_applied]` | 40 bytes |
 
 - `u` ∈ {**−1, −0.5, 0, +0.5, +1**}: the sign gives the direction (**+ = UP**, **− = DOWN**, **0 = stop**) and the
@@ -274,12 +274,14 @@ All values are **IEEE-754 doubles, little-endian**.
 - The server decodes `u` by magnitude: **|u| < 0.25 → stop**, **0.25 ≤ |u| < 0.75 → slow (25 Hz)**,
   **|u| ≥ 0.75 → fast (60 Hz)**. Non-finite values are treated as 0.
 - Backward compatible: old clients that only send ±1 / 0 still work (always 60 Hz).
+- `prag` (optional, **sensor cm**, `NaN` = none): **local stop threshold** – see
+  [Local stop on the RPi](#local-stop-on-the-rpi). Clients that send only `[seq, u]` work as before.
 - `seq`: echoed back unchanged (used for RTT / loss measurement).
 - `t_rpi`: seconds since the RPi server started (monotonic clock).
 - `y_cm`: last valid sensor value in **sensor cm** (`NaN` if none yet).
 - `stale`: `1` if the sensor value is older than 0.5 s, else `0`.
 - `u_applied`: command actually applied by the RPi after safety checks, in the same encoding (±1, ±0.5, 0).
-- Packets that are not exactly 16 bytes are ignored. One reply is sent per valid command.
+- Packets of any other size are ignored. One reply is sent per valid command.
 - The reply is sent **from port 5005**, because the Simulink *UDP Receive* block filters on remote port 5005.
 - Simulink UDP blocks (Instrument Control Toolbox) default to **big-endian** – they must be set to
   little-endian. `creeaza_model_hidraulica.m` does this automatically.
@@ -433,8 +435,9 @@ The second output of the block is the anchor phase: **0 FREE, 1 SETTLE, 2 CORREC
 
 - **FREE → SETTLE** (`u = 0`, integrator reset, slow mode cleared) **early, by the expected slide after stop**:
   when moving **UP**, at e ≤ **`ANTICIP_SUS` = 0.4 sensor cm**; when moving **DOWN**, at |e| ≤
-  **`ANTICIP_JOS` = 1.8 sensor cm** (~1.5 ruler cm – measured DOWN slide 1.3–1.7 ruler cm even at 25 Hz);
-  in any case at |e| ≤ `PRAG_LOCK` = 0.4. Consequence: a DOWN step smaller than ~1.5 ruler cm does not move.
+  **`ANTICIP_JOS` = 1.2 sensor cm** (~1 ruler cm; tuned with the [local stop on the RPi](#local-stop-on-the-rpi) –
+  it was 1.8 when the stop was decided only by the 10 Hz loop); in any case at |e| ≤ `PRAG_LOCK` = 0.4.
+  Consequence: a DOWN step smaller than ~1 ruler cm does not move.
 - **SETTLE:** `u = 0` for **`N_SETTLE` = 10 samples (1 s)** – dead time plus slide – then the position is the
   **median of the last `N_MED` = 5 samples** (a single sensor glitch does not count).
   - |e_med| ≤ **`TOL` = 2.5 sensor cm** (~2 ruler cm) → **LOCKED**;
@@ -453,9 +456,28 @@ The second output of the block is the anchor phase: **0 FREE, 1 SETTLE, 2 CORREC
   `ANTICIP_JOS` and `TOL` were set from these runs; first validation in the
   [controller comparison](#controller-comparison-12-december-2026-bucla_udp-2--6-15-10-15-6-ruler-cm-20-s-per-step).
 
+### Local stop on the RPi
+
+The third output of the block, **`prag`**, is the stop threshold of the current move in **sensor cm**
+(`NaN` = none), sent to the RPi with every command (`[seq, u, prag]`):
+
+- moving **UP**: `prag = r − max(ANTICIP_SUS, PRAG_LOCK)`; moving **DOWN**: `prag = r + max(ANTICIP_JOS, PRAG_LOCK)`
+  – exactly the FREE → SETTLE condition above; in CORRECT, `r ∓ ANTICIP_*` once the minimum move (`N_PULS`) is done;
+- the RPi checks **every new sensor value (~22 Hz)** and switches the output off at the first value at/past
+  `prag` in the direction of the move; that direction stays off until the PC sends `u = 0` (which it does at the
+  next sample, when it sees the same crossing) or another direction; the threshold is cleared by the REMOTE watchdog;
+- the RPi only ever **stops** on `prag`, it never starts a move.
+
+Why: moving DOWN the piston keeps ~6.5 ruler cm/s until the stop (see
+[Measurements](#down-approach-and-local-stop-12-december-2026)), so the 10 Hz loop decided the stop anywhere
+within a 0.65 cm window, and on a position up to 0.1 s old (the reply to the previous command). The local stop
+acts ~0.15 s earlier on average and within a 45 ms window. `regulator_mpc.m` returns `prag = NaN` (no local stop).
+**A model generated now needs the RPi server with local stop support** (it sends 24-byte packets, which the old
+server ignores – the piston then does not move).
+
 ### Alternative: MPC (`regulator_mpc.m`)
 
-A finite-set model predictive controller with the same interface (`[u, faza] = regulator_mpc(r, y, stale)`),
+A finite-set model predictive controller with the same interface (`[u, faza, prag] = regulator_mpc(r, y, stale)`, `prag` = NaN),
 selected with `REGULATOR = 'regulator_mpc'` before `creeaza_model_hidraulica`:
 
 - **Model** (identified with `identifica_hidraulica` + `model_hidraulica`, sensor cm, Ts = 0.1 s): dead time `TD`,
@@ -571,28 +593,60 @@ identified model. Errors from the sensor (ruler cm, through the calibration line
   remove it.
 - With 10 steps per controller the mean error is the same; the MPC is more consistent (no outlier) but ~1 s
   slower. Neither reaches the ~0.1 cm level: the non-repeatable start/stop behaviour above sets the limit.
+- A third variant – `regulator.m` with the stop decided by the identified model instead of `ANTICIP_*` – was
+  tested the same day (2 × [6 15 10 15 6 18 5]) and was worse when moving DOWN (mean |e| 0.90 vs 0.46): the model,
+  identified from moves started at rest, under-predicts the slide after a 60 Hz approach. It was not kept.
+
+### DOWN approach and local stop (12 December 2026, `bucla_udp`, [6 15 10 15 6 18 5] ruler cm)
+
+- **Slide after the stop** (4 baseline runs, 20 steps): UP – 0.8 s at 25 Hz before the stop, ~2.9 ruler cm/s at
+  the stop, slide +0.03 ± 0.15 cm. DOWN – only 0.2–0.3 s at 25 Hz, **~6.5 ruler cm/s at the stop**, slide
+  −0.87 ± 0.26 cm.
+- **25 Hz does not slow a DOWN move:** with `ZONA_JOS` = 6.5 sensor cm the piston still moved at ~6–7 cm/s after
+  0.9 s at 25 Hz; it only slows down when the output goes off. DOWN at 25 Hz **from rest** moves in jerks
+  (0.6 cm jumps, ~1 s stalls). UP at 25 Hz slows down normally. Probably the load drives the DOWN move through a
+  piloted / counterbalance valve, so the pump speed matters only for opening it. The larger zone was not kept.
+- **UDP is not the cause of the DOWN spread:** RTT median 23 ms, p99 86 ms, 13–46 ms at the 14 DOWN stops. The two
+  worst DOWN errors (−0.89, −0.96) came from a stop decided late within the 0.1 s step.
+- **Local stop on the RPi:** the stop moved ~1 cm earlier (DOWN errors +0.31…+0.78 with `ANTICIP_JOS` = 1.8), so
+  `ANTICIP_JOS` was lowered to 1.2. Results (errors from the sensor, ruler cm):
+
+| Variant                                   | steps | DOWN errors                          | all steps: mean \|e\| | max \|e\| |
+|-------------------------------------------|-------|--------------------------------------|----------------------|-----------|
+| 10 Hz stop, `ANTICIP_JOS` = 1.8 (5 runs)  | 31    | −0.96 … +0.03, mean −0.48            | 0.30                 | 0.96      |
+| local stop, `ANTICIP_JOS` = 1.2 (2 runs)  | 13¹   | −0.56, −0.24, +0.03, +0.04, +0.47, +0.49² | **0.21**        | **0.56**  |
+
+  ¹ the first step of one run did not move (start 0.63 cm above, inside the DOWN early-stop band).
+  ² a lost reply made the controller send `u = 0` for one sample during the approach (see TODO).
+- The remaining DOWN spread is in the **slide itself**: two stops at the same position (41.2 / 41.3 sensor cm,
+  15 → 10) ended 1 cm apart. Few runs so far – repeat before drawing firm conclusions.
+- During one run the RPi did not reply for 1 s and `rig_hidraulica` stopped the test (UDP worked normally right
+  after; the cause is unknown, probably WiFi).
 
 ## Known issues / TODO
 
-1. **Early stop:** `ANTICIP_JOS` = 1.8 still leaves DOWN steps ~0.2–0.5 cm below the reference (see the
-   controller comparison) – try ~2.2. `ANTICIP_SUS` = 0.4 is fine (UP +0.1…+0.2).
-2. **Find the cause of the fast start when moving DOWN from rest** (and of the variable UP dead time): watch the
+1. **DOWN precision:** the slide after a DOWN stop varies by ~±0.5 cm (hydraulics); `ANTICIP_JOS` = 1.2 (with the
+   local stop) is based on 2 runs only – repeat the comparison. `ANTICIP_SUS` = 0.4 is fine (UP +0.1…+0.2).
+2. **Lost replies stop the move:** one missing reply (`y = NaN`, ~1–3 % of packets) makes `regulator.m` send
+   `u = 0` for one sample, which stops and restarts the piston. Holding the previous command for 1–2 samples
+   (the RPi watchdog still stops after 0.3 s) would avoid this.
+3. **Find the cause of the fast start when moving DOWN from rest** (and of the variable UP dead time): watch the
    VFD display during a short 25 Hz pulse from rest (does it start at 60 Hz, or ramp?), check the VFD start /
    acceleration parameters and whether the 25 Hz input is read before RUN. Fixing this would make short
    correction moves predictable and help both controllers more than any tuning.
-3. **MPC model:** the speeds are in sensor cm/s, but sensor cm are not linear in the real distance (see the
+4. **MPC model:** the speeds are in sensor cm/s, but sensor cm are not linear in the real distance (see the
    calibration residuals), so the speeds depend on the position; a model in ruler cm, or per-zone speeds, may
    remove the position-dependent bias of `regulator_mpc`.
-4. **`test_hidraulica.m` is a script**, so on Ctrl+C the `onCleanup` does not send `u = 0` (the 0.3 s watchdog
+5. **`test_hidraulica.m` is a script**, so on Ctrl+C the `onCleanup` does not send `u = 0` (the 0.3 s watchdog
    covers this) and the `udpport` object stays in the workspace and keeps port 5006 busy; run `clear curatare u`
    before Simulink. Candidate for conversion into a function.
-5. **Calibration at 10 cm:** the 10 cm point has the largest residual (−0.42 cm). Repeat it approaching from
+6. **Calibration at 10 cm:** the 10 cm point has the largest residual (−0.42 cm). Repeat it approaching from
    below to see whether it is reproducible; if it is, consider a lookup table through the measured points instead
    of the line (needs changes in the web page, the Simulink model and `analiza_jurnal.m`).
-6. **Hardware interlock** (relay NC contacts) and **emergency-stop button**.
-7. Commit the generated **`reglare_hidraulica.slx`** once validated.
-8. **RBS identification** (random binary sequence) from Simulink.
-9. **Measure the UNO internal reference:** `VREF = 1.100` V in the sketch is nominal. The ATmega328P internal
+7. **Hardware interlock** (relay NC contacts) and **emergency-stop button**.
+8. Commit the generated **`reglare_hidraulica.slx`** once validated.
+9. **RBS identification** (random binary sequence) from Simulink.
+10. **Measure the UNO internal reference:** `VREF = 1.100` V in the sketch is nominal. The ATmega328P internal
    reference varies from chip to chip (~1.0–1.2 V), and a 1 % error in `VREF` gives ~1.2 % error in distance.
    Measure the **AREF pin** with a multimeter (with the new firmware running) and put the value in `VREF`.
    The new firmware reads ~0.936× the old values at both ends, which suggests a real reference of ~1.04 V if the

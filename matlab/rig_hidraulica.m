@@ -1,6 +1,6 @@
 classdef rig_hidraulica < handle
 %RIG_HIDRAULICA UDP link to the RPi for MATLAB scripts (no Simulink), with safety checks and a 10 Hz log.
-%   o = rig_hidraulica();   y = o.pas(u, faza);   f = o.salveaza('prefix', extra);
+%   o = rig_hidraulica();   y = o.pas(u, faza, prag);   f = o.salveaza('prefix', extra);
 %
 % - refuses to start if the RPi is not in MANUAL mode, has a latched STOP or is moving
 %   (another client / Simulink is active); local port 5006 must be free;
@@ -21,7 +21,7 @@ end
 
 properties (SetAccess = private)
     n = 0;                    % samples logged
-    t; y; stale; u_cmd; u_apl; faza; rtt
+    t; y; stale; u_cmd; u_apl; faza; rtt; prag
 end
 
 properties (Access = private)
@@ -38,7 +38,7 @@ methods
         end
         o.sock = udpport("datagram", "IPV4", "LocalPort", 5006, "Timeout", 0.2);
         z = nan(o.NMAX, 1);
-        o.t = z; o.y = z; o.stale = z; o.u_cmd = z; o.u_apl = z; o.faza = z; o.rtt = z;
+        o.t = z; o.y = z; o.stale = z; o.u_cmd = z; o.u_apl = z; o.faza = z; o.rtt = z; o.prag = z;
         o.t0 = tic;
     end
 
@@ -47,9 +47,11 @@ methods
         if o.n == 0, y = NaN; else, y = o.y(o.n); end
     end
 
-    function y = pas(o, u, faza)
+    function y = pas(o, u, faza, prag)
         % send one command, wait for the reply, log, keep the 10 Hz pace
+        % prag: local stop threshold for the RPi (sensor cm), NaN or omitted = none
         if nargin < 3, faza = NaN; end
+        if nargin < 4, prag = NaN; end
         r = o.A*o.ultim() + o.B;
         if (u > 0 && r > o.LIM_SUS) || (u < 0 && r < o.LIM_JOS)
             u = 0;                                   % soft stroke limit
@@ -57,7 +59,11 @@ methods
         k = o.n + 1; o.n = k; o.seq = o.seq + 1;
         flush(o.sock);                               % drop late replies
         t_tx = toc(o.t0);
-        write(o.sock, [o.seq u], "double", o.RPI, 5005);
+        if isnan(prag)
+            write(o.sock, [o.seq u], "double", o.RPI, 5005);
+        else
+            write(o.sock, [o.seq u prag], "double", o.RPI, 5005);
+        end
         d = []; tw = tic;
         while isempty(d) && toc(tw) < 0.2            % wait up to 0.2 s for the matching reply
             if o.sock.NumDatagramsAvailable > 0
@@ -67,7 +73,7 @@ methods
                 pause(0.002);
             end
         end
-        o.t(k) = t_tx; o.u_cmd(k) = u; o.faza(k) = faza;
+        o.t(k) = t_tx; o.u_cmd(k) = u; o.faza(k) = faza; o.prag(k) = prag;
         if isempty(d)
             o.lipsa = o.lipsa + 1;
             if o.lipsa >= 10, error('rig_hidraulica:lost', 'No reply from the RPi for 1 s.'); end
@@ -90,7 +96,7 @@ methods
         % log trimmed to the samples taken; y also in ruler cm
         i = 1:o.n;
         L = struct('t', o.t(i), 'y', o.y(i), 'y_rigla', o.A*o.y(i) + o.B, 'stale', o.stale(i), ...
-                   'u_cmd', o.u_cmd(i), 'u_apl', o.u_apl(i), 'faza', o.faza(i), 'rtt', o.rtt(i));
+                   'u_cmd', o.u_cmd(i), 'u_apl', o.u_apl(i), 'faza', o.faza(i), 'rtt', o.rtt(i), 'prag', o.prag(i));
     end
 
     function f = salveaza(o, prefix, extra)
