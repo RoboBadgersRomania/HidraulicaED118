@@ -144,5 +144,13 @@ end
 
 function s = codRegulator()
     % codul regulatorului se tine in regulator.m (langa acest script)
-    s = fileread(fullfile(fileparts(mfilename('fullpath')), 'regulator.m'));
+    d = fileparts(mfilename('fullpath'));
+    if isempty(d)   % e.g. run section by section: mfilename is empty, use the path instead
+        d = fileparts(which('creeaza_model_hidraulica'));
+    end
+    f = fullfile(d, 'regulator.m');
+    if ~isfile(f)
+        error('Nu gasesc regulator.m in "%s". Trebuie sa fie in acelasi folder cu creeaza_model_hidraulica.m.', d);
+    end
+    s = fileread(f);
 end

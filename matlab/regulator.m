@@ -10,15 +10,15 @@ I_MAX     = 1;     % anti-windup
 ZONA_SUS  = 1.4;   % cm senzor (~1 cm rigla): sub ea, urcare pe 25 Hz
 ZONA_JOS  = 2.8;   % cm senzor (~2 cm rigla): sub ea, coborare pe 25 Hz (60 Hz aluneca ~1.4 cm rigla)
 
-persistent I e_ant r_ant locked fara_istoric
+persistent I e_ant r_ant locked fara_istoric lent
 if isempty(I)
-    I = 0; e_ant = 0; r_ant = NaN; locked = false; fara_istoric = true;
+    I = 0; e_ant = 0; r_ant = NaN; locked = false; fara_istoric = true; lent = false;
 end
 
 valid = ~stale && isfinite(y) && y >= 4 && y <= 90;   % inainte de primul pachet y = 0
 e = SEMN*(r - y);
 if r ~= r_ant                 % referinta noua -> FREE
-    locked = false; I = 0; r_ant = r; fara_istoric = true;
+    locked = false; I = 0; r_ant = r; fara_istoric = true; lent = false;
 end
 
 if ~valid
@@ -30,13 +30,18 @@ else
     if locked
         u = 0; I = 0;
     elseif abs(e) <= PRAG_LOCK
-        locked = true; u = 0; I = 0;
+        locked = true; u = 0; I = 0; lent = false;
     else
         I = max(min(I + Ki*Ts*e, I_MAX), -I_MAX);
         v = Kp*e + I + Kd*(e - e_ant)/Ts;
         u = double(v > PRAG_U) - double(v < -PRAG_U);
         % apropiere lenta: u > 0 = SUS fizic, u < 0 = JOS fizic
         if (u > 0 && abs(e) < ZONA_SUS) || (u < 0 && abs(e) < ZONA_JOS)
+            lent = true;
+        end
+        % slow mode is latched: it stays on (even after an overshoot) until the
+        % anchor locks or the reference changes, so noise cannot toggle 60/25 Hz
+        if lent
             u = 0.5*u;
         end
     end

@@ -27,6 +27,7 @@ subplot(2,1,1); plot(t, jurnal(:,3), '.-'); grid on; ylabel('y [cm senzor]')
 subplot(2,1,2); stairs(t, jurnal(:,5));     grid on; ylabel('u aplicat'); xlabel('t [s]')
 fprintf('RTT: medie %.1f ms, max %.1f ms, pierdute %d/%d\n', ...
     1e3*mean(jurnal(:,7),'omitnan'), 1e3*max(jurnal(:,7)), sum(isnan(jurnal(:,1))), N);
+clear curatare u   % onCleanup sends u = 0; frees local port 5006 for Simulink
 
 function oprire(u, rpi)
     write(u, [0 0], "double", rpi, 5005);

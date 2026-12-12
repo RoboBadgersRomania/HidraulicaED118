@@ -51,7 +51,7 @@ This is what makes the software anchor (stop and hold) possible.
 ├── rpi/
 │   ├── hidraulica.py              # I/O server: UART sensor, relays + interlock, UDP server, watchdog, web page
 │   ├── hidraulica.service         # systemd unit (starts hidraulica.py at boot)
-│   └── test_relee.py              # manual relay test (0.5 s pulse UP, then DOWN)
+│   └── test_relee.py              # manual relay test (0.5 s pulse UP, then DOWN, then speed relay 1 s)
 ├── matlab/
 │   ├── test_hidraulica.m          # open-loop test over UDP (UP 5 s, pause, DOWN 5 s) + RTT statistics
 │   ├── regulator.m                # controller code (PID + two-speed approach + anchor), copied into the model
@@ -235,9 +235,10 @@ journalctl -u hidraulica -f        # live log
 
 To update the code later: copy `hidraulica.py` again and run `sudo systemctl restart hidraulica`.
 
-> The version in this repository is the **canonical** one. The Raspberry Pi currently runs a functionally
-> equivalent version (the previous one plus two `sed` patches); it will be replaced with the repository
-> version at the next deploy.
+> The version in this repository is the **canonical** one. The 25 Hz tests of 12 December 2026 were done with the
+> **previous** server version, switching the speed relay by hand with `pinctrl`. The repository version (speed relay,
+> latched REMOTE STOP, reversal pause) **must still be deployed** (`scp` + `sudo systemctl restart hidraulica`)
+> **and then verified** on the setup.
 
 ### 7. Relay test (optional)
 
@@ -246,6 +247,9 @@ sudo systemctl stop hidraulica      # the service must not hold the GPIOs
 ~/hidraulica/venv/bin/python ~/hidraulica/test_relee.py
 sudo systemctl start hidraulica
 ```
+
+Press Enter at each step: UP 0.5 s, DOWN 0.5 s, then the **speed relay (GPIO 26) alone for 1 s** – the motion
+relays stay OFF, so only the relay click (and the VFD input) should change.
 
 ## UDP protocol
 
@@ -284,7 +288,8 @@ Implemented in `rpi/hidraulica.py`:
 | **Sensor range**        | Readings outside **[4, 90] cm** are discarded. |
 | **MANUAL time limit**   | In MANUAL mode (web page), outputs switch off automatically after **15 s** of continuous operation. |
 | **Direction change**    | In MANUAL mode a direction change requires a STOP first. |
-| **STOP**                | The STOP button on the web page is accepted in both MANUAL and REMOTE mode. |
+| **Reversal pause**      | Enforced in `comanda()` for every mode: the opposite direction is refused while moving (output goes to 0), and for **`REVERS_S` = 0.5 s** after the output went to 0. The same direction and stop are always allowed. |
+| **STOP**                | The STOP button on the web page is accepted in both MANUAL and REMOTE mode. In MANUAL it simply stops. In REMOTE it is **latched**: UDP packets are still processed and answered (the session stays REMOTE), but the applied command is forced to 0 (`u_applied = 0`). The latch is cleared only when the REMOTE watchdog expires, i.e. after Simulink stops sending – a session stopped with STOP does not move again until the model is stopped and restarted. |
 | **Shutdown**            | On normal exit of the server all outputs are switched off and the GPIOs are released. |
 
 Still missing (see TODO):
@@ -296,8 +301,9 @@ Still missing (see TODO):
 
 `http://192.168.1.101:5000` – shows the position (ruler cm and sensor cm), the mode (MANUAL/REMOTE, with the PC
 address), the current speed while moving (60 Hz / 25 Hz) and UP / DOWN / STOP buttons. UP/DOWN are disabled while
-in REMOTE mode. MANUAL mode always runs at **60 Hz**. The page polls `/state`
-every 300 ms; commands are sent to `/cmd/sus`, `/cmd/jos`, `/cmd/stop`.
+in REMOTE mode. MANUAL mode always runs at **60 Hz**. While a REMOTE STOP is latched the page shows
+*„STOP activ – oprește modelul din Simulink pentru a relua”* (STOP active – stop the Simulink model to resume).
+The page polls `/state` every 300 ms; commands are sent to `/cmd/sus`, `/cmd/jos`, `/cmd/stop`.
 
 ## MATLAB/Simulink usage
 
@@ -314,7 +320,8 @@ Sends `u` at 10 Hz for 20 s: UP for 5 s (samples 11–60), pause, DOWN for 5 s (
 Plots position and applied command, and prints the RTT statistics and the number of lost packets.
 
 > The test and the Simulink model **cannot run at the same time**: both use local port **5006**.
-> After the test (especially after Ctrl+C) run `clear curatare u` to release the port before starting Simulink.
+> At the end the script runs `clear curatare u` (sends `u = 0` and releases the port). After **Ctrl+C** run
+> `clear curatare u` by hand before starting Simulink.
 
 ### 2. Generate the Simulink model
 
@@ -374,8 +381,13 @@ generated model is lost at the next regeneration.
 ### Two-speed approach (direction-dependent)
 
 - While the piston moves **UP** and |e| < **`ZONA_SUS` = 1.4 sensor cm** (~1 ruler cm), or moves **DOWN** and
-  |e| < **`ZONA_JOS` = 2.8 sensor cm** (~2 ruler cm), the command becomes **±0.5 (25 Hz)** until the anchor locks.
-- Outside these zones the command is **±1 (60 Hz)**.
+  |e| < **`ZONA_JOS` = 2.8 sensor cm** (~2 ruler cm), the slow mode is switched on.
+- The slow mode is **latched** (persistent `lent`): while it is on, the command is **±0.5 (25 Hz)** whatever |e|
+  does – sensor noise around the zone limit or an overshoot cannot switch back to 60 Hz. It is cleared only when
+  the **anchor locks** or on a **new reference**.
+- Before the slow mode is switched on the command is **±1 (60 Hz)**.
+- When the controller asks for a reversal (e.g. after an overshoot), the RPi enforces a **0.5 s pause** at 0
+  first (see [Safety](#safety)); the controller is not aware of it and simply sees `u_applied = 0`.
 - The DOWN zone is larger because at 60 Hz the piston slides much further after stopping when moving down
   (see [Measurements](#measurements)).
 
@@ -439,8 +451,8 @@ Reference 10 ruler cm, starting from ~15.8 ruler cm:
 
 ## Known issues / TODO
 
-1. Measure the **overshoot when moving UP** (reference step upwards) and add **direction-dependent early stop**:
-   `u` goes to 0 when the error drops below the slide distance for that direction.
+1. **Direction-dependent early stop:** largely solved by the slow zones. Still to do: measure the **slide after
+   stopping at 25 Hz** in both directions and tune **`ZONA_SUS` / `ZONA_JOS`**.
 2. **Validate the slow zones** with steps in both directions (**6 → 15 → 10 → 15 → 6** ruler cm).
 3. **`test_hidraulica.m` is a script**, so on Ctrl+C the `onCleanup` does not send `u = 0` (the 0.3 s watchdog
    covers this) and the `udpport` object stays in the workspace and keeps port 5006 busy; run `clear curatare u`
