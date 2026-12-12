@@ -376,6 +376,9 @@ generated model is lost at the next regeneration.
 - Output quantized to **{−1, 0, +1}** with threshold **`PRAG_U = 0.1`**, then scaled to ±0.5 in the slow zone
   (below), so the command sent is in **{−1, −0.5, 0, +0.5, +1}**.
 - Anti-windup: integrator clamped to **±`I_MAX` = ±1**.
+- **Integrator reset on error sign change:** when `e` changes sign (the piston overshot the reference), `I` is reset
+  to 0. Without it, after an overshoot the saturated integrator (`I_MAX` = 1, ten times `PRAG_U` = 0.1) kept
+  pushing the piston in the old direction, away from the reference, until e ≈ −2.9 sensor cm.
 - **`SEMN = +1`**: UP increases the distance read by the sensor (verified experimentally).
 
 ### Two-speed approach (direction-dependent)

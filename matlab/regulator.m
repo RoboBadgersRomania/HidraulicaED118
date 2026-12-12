@@ -32,6 +32,9 @@ else
     elseif abs(e) <= PRAG_LOCK
         locked = true; u = 0; I = 0; lent = false;
     else
+        if sign(e) ~= sign(e_ant)         % depasire: integratorul nu mai impinge in sensul vechi
+            I = 0;
+        end
         I = max(min(I + Ki*Ts*e, I_MAX), -I_MAX);
         v = Kp*e + I + Kd*(e - e_ant)/Ts;
         u = double(v > PRAG_U) - double(v < -PRAG_U);
