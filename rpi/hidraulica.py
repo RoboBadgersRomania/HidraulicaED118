@@ -3,13 +3,14 @@
 Server I/O pentru instalatia hidraulica (Raspberry Pi Zero 2W).
 
 - citeste distanta de la Arduino UNO pe UART (/dev/serial0, 9600 baud)
-- comanda releele SUS/JOS cu interlock
+- comanda releele SUS/JOS cu interlock + releul de viteza (convertizor 60/25 Hz)
 - REMOTE: server UDP pentru MATLAB/Simulink, cu watchdog
-- MANUAL: pagina web de service pe portul 5000
+- MANUAL: pagina web de service pe portul 5000 (mereu 60 Hz)
 
 Protocol UDP (double, little-endian):
-  PC -> RPi:5005          [seq, u]                              u: +1 SUS, -1 JOS, 0 oprit
-  RPi:5005 -> PC:5006     [seq, t_rpi, y_cm, stale, u_aplicat]
+  PC -> RPi:5005          [seq, u]
+                          u: +1 SUS 60 Hz, +0.5 SUS 25 Hz, -0.5 JOS 25 Hz, -1 JOS 60 Hz, 0 oprit
+  RPi:5005 -> PC:5006     [seq, t_rpi, y_cm, stale, u_aplicat]   (u_aplicat in aceeasi codare)
 """
 import math
 import socket
@@ -24,6 +25,7 @@ from flask import Flask, jsonify, render_template_string
 # ======================= CONFIG =======================
 ACTIVE_LOW  = False
 PINI        = {"sus": [20, 12], "jos": [21, 16]}
+PIN_LENT    = 26      # releu viteza: ON -> convertizor pe 25 Hz, OFF -> 60 Hz
 SERIAL_PORT = "/dev/serial0"
 SERIAL_BAUD = 9600
 DIST_MIN, DIST_MAX = 4.0, 90.0
@@ -38,12 +40,12 @@ RIGLA_A, RIGLA_B = 0.71429, -21.71429   # rigla = A*senzor + B (calibrare veche,
 ON, OFF = (GPIO.LOW, GPIO.HIGH) if ACTIVE_LOW else (GPIO.HIGH, GPIO.LOW)
 GPIO.setwarnings(False)
 GPIO.setmode(GPIO.BCM)
-for p in PINI["sus"] + PINI["jos"]:
+for p in PINI["sus"] + PINI["jos"] + [PIN_LENT]:
     GPIO.setup(p, GPIO.OUT, initial=OFF)
 
 T0 = time.monotonic()
 lock = threading.Lock()
-st = {"u": 0, "t_on": 0.0, "mod": "MANUAL", "t_cmd": 0.0, "pc": None, "rx": 0}
+st = {"u": 0, "lent": False, "t_on": 0.0, "mod": "MANUAL", "t_cmd": 0.0, "pc": None, "rx": 0}
 senzor = {"y": None, "t": 0.0}
 
 
@@ -52,21 +54,23 @@ def _out(pini, val):
         GPIO.output(p, val)
 
 
-def comanda(u):
-    """u: +1 SUS, -1 JOS, 0 OPRIT. Se apeleaza doar cu lock luat."""
+def comanda(u, lent=False):
+    """u: +1 SUS, -1 JOS, 0 OPRIT; lent: True -> 25 Hz. Se apeleaza doar cu lock luat."""
     u = 1 if u > 0 else (-1 if u < 0 else 0)
-    # interlock: intai se opreste ce nu trebuie, abia apoi se porneste
+    lent = bool(lent) and u != 0          # oprit -> releul de viteza revine pe OFF (60 Hz)
+    # interlock: intai se opreste ce nu trebuie, apoi viteza, abia apoi se porneste
     if u != 1:
         _out(PINI["sus"], OFF)
     if u != -1:
         _out(PINI["jos"], OFF)
+    GPIO.output(PIN_LENT, ON if lent else OFF)
     if u == 1:
         _out(PINI["sus"], ON)
     if u == -1:
         _out(PINI["jos"], ON)
     if u != st["u"]:
         st["t_on"] = time.monotonic()
-    st["u"] = u
+    st["u"], st["lent"] = u, lent
 
 
 def citire():
@@ -102,14 +106,15 @@ def server_udp():
         if len(data) != 16:
             continue
         seq, u = struct.unpack("<2d", data)
-        if not math.isfinite(u):
-            u = 0.0
+        a = abs(u) if math.isfinite(u) else 0.0
         y, stale = citire()
         with lock:
             st["mod"], st["t_cmd"], st["pc"] = "REMOTE", time.monotonic(), addr[0]
             st["rx"] += 1
-            comanda(0 if stale else round(max(-1.0, min(1.0, u))))
-            u_apl = st["u"]
+            # |u| < 0.25 -> oprit;  0.25..0.75 -> 25 Hz;  >= 0.75 -> 60 Hz
+            d = 0 if (stale or a < 0.25) else (1 if u > 0 else -1)
+            comanda(d, a < 0.75)
+            u_apl = st["u"] * (0.5 if st["lent"] else 1.0)
         # raspunsul pleaca de pe portul 5005 (Simulink UDP Receive filtreaza dupa portul sursa)
         rx.sendto(struct.pack("<5d", seq, time.monotonic() - T0,
                               y if y is not None else math.nan,
@@ -146,7 +151,8 @@ button{width:240px;height:80px;font-size:24px;font-weight:bold;border:none;borde
 function r(s){const e=document.getElementById('y');
  if(s.stale){e.textContent='-- cm';e.className='bad'}
  else{e.textContent=({{ a }}*s.y+({{ b }})).toFixed(1)+' cm rigla ('+s.y.toFixed(1)+' senzor)';e.className=''}
- document.getElementById('mod').textContent='Mod: '+s.mod+(s.mod=='REMOTE'?' ('+s.pc+')':'');
+ document.getElementById('mod').textContent='Mod: '+s.mod+(s.mod=='REMOTE'?' ('+s.pc+')':'')
+  +(s.u!=0?(s.lent?' - 25 Hz':' - 60 Hz'):'');
  const rem=s.mod=='REMOTE';
  for(const [d,v] of [['sus',1],['jos',-1]]){const b=document.getElementById(d);
   b.className=s.u==v?'on':'off';b.disabled=rem||(s.u!=0&&s.u!=v);}
@@ -158,7 +164,7 @@ setInterval(()=>fetch('/state').then(x=>x.json()).then(r).catch(()=>{}),300);
 
 def stare():
     y, stale = citire()
-    return {"y": y, "stale": stale, "u": st["u"], "mod": st["mod"],
+    return {"y": y, "stale": stale, "u": st["u"], "lent": st["lent"], "mod": st["mod"],
             "pc": st["pc"], "rx": st["rx"]}
 
 
