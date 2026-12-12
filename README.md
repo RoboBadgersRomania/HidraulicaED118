@@ -57,10 +57,12 @@ This is what makes the software anchor (stop and hold) possible.
 │   ├── regulator.m                # controller code (PID + two-speed approach + anchor), copied into the model
 │   ├── creeaza_model_hidraulica.m # generates the Simulink model reglare_hidraulica.slx
 │   └── analiza_jurnal.m           # plots the log of a Simulink run
-└── arduino/
-    ├── README.md                  # UNO sketch description
-    └── senzor_uart/
-        └── senzor_uart.ino        # Sharp IR sensor: median + EMA, sends "xx.x\n" to the RPi
+├── arduino/
+│   ├── README.md                  # UNO sketch description, wiring, noise measurements
+│   └── senzor_uart/
+│       └── senzor_uart.ino        # Sharp IR sensor: 1.1 V ref, windowed trimmed mean + EMA, sends "xx.xx\n" to the RPi
+└── scripts/
+    └── masoara_senzor.ps1         # sensor noise measurement over the UNO USB debug port (mean, std, peak-to-peak)
 ```
 
 > Source code identifiers and comments are in Romanian (e.g. `SUS` = UP, `JOS` = DOWN,
@@ -81,9 +83,11 @@ This is what makes the software anchor (stop and hold) possible.
 ### Distance sensor
 
 - **Sharp GP2Y0A21YK0F** (IR, analog output), read by an **Arduino UNO** on **A0**.
-- The UNO filters the readings (**median of 9 samples + EMA, α = 0.4**), converts them to distance
-  (`d = 29.988 · V^(−1.173)`) and sends one line `xx.x\n` per sample, ~37 lines/s
-  (distance in **sensor cm**).
+- The UNO uses the **internal 1.1 V ADC reference**, filters the readings (**trimmed mean of 32 samples over a
+  38 ms window + EMA, α = 0.5**), converts them to distance (`d = 29.988 · V^(−1.173)`) and sends one line
+  `xx.xx\n` per cycle, ~22 lines/s (distance in **sensor cm**).
+- Out of range (**< 10 or > 80 cm**, or ADC saturated) **nothing is sent**: the RPi marks the sensor stale and
+  forces the command to 0.
 - Link: **9600 baud**, `SoftwareSerial` on UNO pins **2 (RX) / 3 (TX)**.
 - UNO pin 3 (TX) → **1 kΩ / 2 kΩ divider** (5 V → 3.3 V) → RPi **GPIO15 (RXD)**; UNO pin 2 (RX) ← RPi **GPIO14 (TXD)** (direct). **Common GND.**
 - Sketch and details: [`arduino/`](arduino/README.md).
@@ -464,6 +468,14 @@ Reference 10 ruler cm, starting from ~15.8 ruler cm:
 5. **Hardware interlock** (relay NC contacts) and **emergency-stop button**.
 6. Commit the generated **`reglare_hidraulica.slx`** once validated.
 7. **RBS identification** (random binary sequence) from Simulink.
+8. **Measure the UNO internal reference:** `VREF = 1.100` V in the sketch is nominal. The ATmega328P internal
+   reference varies from chip to chip (~1.0–1.2 V), and a 1 % error in `VREF` gives ~1.2 % error in distance.
+   Measure the **AREF pin** with a multimeter (with the new firmware running) and put the value in `VREF`.
+9. **Sensor noise *after*:** repeat `scripts/masoara_senzor.ps1` with the new firmware in the same positions
+   (piston UP / DOWN) and compare with the *before* table in [`arduino/README.md`](arduino/README.md#noise-measurement).
+10. **Check the ruler ↔ sensor calibration (A, B) with the new firmware** – the "sensor cm" unit may have shifted
+    (with the piston DOWN the new firmware reads ~33.4 sensor cm vs. 35.43 with the old one, before setting the
+    real `VREF`). Ideally do a multi-point recalibration using the `adc` column of the debug output.
 
 ## History
 
