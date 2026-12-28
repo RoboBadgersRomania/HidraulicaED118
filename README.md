@@ -672,10 +672,14 @@ Errors from the sensor (ruler cm); same sequence [6 15 10 15 6 18 5], 8 s per st
 
 ## Known issues / TODO
 
-1. **RPi reboot / lost connection:** during a test on 28 December 2026 the whole RPi rebooted (`uptime` matches the
-   time of the outage); the cause is unknown. `vcgencmd get_throttled` = 0x0 afterwards, but that only covers the
-   time since the boot, so a dip of the 5 V supply is not excluded. If it happens again, check the supply and a
-   persistent journal (`journalctl -b -1`). Check also that WiFi power save is off (`iw dev wlan0 get power_save`).
+1. **Replace the speed relay (GPIO 26):** on 28 December 2026 the RPi started to reboot every time this relay was
+   switched on (also by hand, `sudo pinctrl set 26 op dh`, with the piston at rest); UP / DOWN worked normally. The
+   relay turned out to be a **5 V** type used at 24 V. It probably failed from overheating: it survived short slow
+   moves, but `REPAUS_LENT` keeps it ON at rest too. **Do not run the Simulink model until it is replaced** with a
+   24 V DC coil relay like the others. Check the MOSFET and the flyback diode of that channel as well, then test:
+   relay ON for 2 minutes with `pinctrl`, and the RPi must stay up.
+   The earlier ≥ 1 s connection losses may have another cause: check that WiFi power save is off
+   (`iw dev wlan0 get power_save`).
 2. **Lost replies stop the move:** one missing reply (`y = NaN`, ~1–3 % of packets) makes `regulator.m` send
    `u = 0` for one sample, which stops and restarts the piston. Holding the previous command for 1–2 samples
    (the RPi watchdog still stops after 0.3 s) would avoid this.
