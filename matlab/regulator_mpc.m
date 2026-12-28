@@ -4,7 +4,7 @@ function [u, faza_out, prag] = regulator_mpc(r, y, stale)
 % block when REGULATOR = 'regulator_mpc'.
 %
 % Every 0.1 s the identified model (model_hidraulica.m) is simulated for the plans
-% "+-1 (60 Hz) for k1 samples, then +-0.5 (25 Hz) for k2 samples, then 0" towards the reference.
+% "+-1 (60 Hz) for k1 samples, then +-0.5 (11 Hz) for k2 samples, then 0" towards the reference.
 % Cost of a plan:  J = (y_final - r)^2 + (KAPPA*coast)^2 + RHO*duration
 %   coast = distance covered after the stop is applied; its spread grows with the speed at the stop.
 % The first command of the best plan is applied (receding horizon). When the best plan is
@@ -21,7 +21,7 @@ A_DEC_SUS = 0.673;                           % slow-down rate per sample, moving
 A_DEC_JOS = 0.409;                           % slow-down rate per sample, moving DOWN
 % ---- MPC
 K1_MAX    = 60;                              % max samples at 60 Hz in a plan
-K2_SET    = [0 1 2 3 4 5 6 8 10 12 15 20 25 30 40 50 60];   % candidate samples at 25 Hz
+K2_SET    = [0 1 2 3 4 5 6 8 10 12 15 20 25 30 40 50 60];   % candidate samples at 11 Hz
 N_TAIL    = 30;                              % samples simulated after the stop is applied
 KAPPA     = 0.25;                            % relative spread of the coast distance
 RHO       = 0.01;                            % time cost, sensor cm^2 per second

@@ -3,13 +3,13 @@
 Server I/O pentru instalatia hidraulica (Raspberry Pi Zero 2W).
 
 - citeste distanta de la Arduino UNO pe UART (/dev/serial0, 9600 baud)
-- comanda releele SUS/JOS cu interlock + releul de viteza (convertizor 60/25 Hz)
+- comanda releele SUS/JOS cu interlock + releul de viteza (convertizor 60/11 Hz)
 - REMOTE: server UDP pentru MATLAB/Simulink, cu watchdog
 - MANUAL: pagina web de service pe portul 5000 (mereu 60 Hz)
 
 Protocol UDP (double, little-endian):
   PC -> RPi:5005          [seq, u]  or  [seq, u, prag]
-                          u: +1 SUS 60 Hz, +0.5 SUS 25 Hz, -0.5 JOS 25 Hz, -1 JOS 60 Hz, 0 oprit
+                          u: +1 SUS 60 Hz, +0.5 SUS 11 Hz, -0.5 JOS 11 Hz, -1 JOS 60 Hz, 0 oprit
                           prag (optional, sensor cm, NaN = none): local stop threshold. The RPi
                           stops by itself at the first new sensor value at/past prag in the
                           direction of u (~22 Hz instead of the 10 Hz PC loop), and keeps that
@@ -29,7 +29,7 @@ from flask import Flask, jsonify, render_template_string
 # ======================= CONFIG =======================
 ACTIVE_LOW  = False
 PINI        = {"sus": [20, 12], "jos": [21, 16]}
-PIN_LENT    = 26      # releu viteza: ON -> convertizor pe 25 Hz, OFF -> 60 Hz
+PIN_LENT    = 26      # releu viteza: ON -> convertizor pe 11 Hz, OFF -> 60 Hz
 SERIAL_PORT = "/dev/serial0"
 SERIAL_BAUD = 9600
 DIST_MIN, DIST_MAX = 4.0, 90.0
@@ -39,6 +39,7 @@ REPLY_PORT  = 5006    # RPi -> PC
 WATCHDOG_S  = 0.3     # fara comanda UDP -> tot OFF
 MAX_ON_S    = 15.0    # limita in modul MANUAL
 REVERS_S    = 0.5     # mandatory pause at 0 before reversing direction
+REPAUS_LENT = True    # REMOTE: speed relay stays on 11 Hz at u = 0 (the pump keeps running for a while after a stop)
 RIGLA_A, RIGLA_B = 0.80688, -22.5008    # ruler = A*sensor + B (5-point fit, new UNO firmware, 12 Dec 2026)
 # ======================================================
 
@@ -64,20 +65,24 @@ def _out(pini, val):
 
 
 def comanda(u, lent=False):
-    """u: +1 SUS, -1 JOS, 0 OPRIT; lent: True -> 25 Hz. Se apeleaza doar cu lock luat."""
+    """u: +1 SUS, -1 JOS, 0 OPRIT; lent: True -> 11 Hz. Se apeleaza doar cu lock luat."""
     u = 1 if u > 0 else (-1 if u < 0 else 0)
     # reversal pause: the opposite direction is refused while moving, and for REVERS_S
     # after the output went to 0; comanda(0) is always allowed
     if u != 0 and (u == -st["u"] or
                    (u == -st["dir_ant"] and time.monotonic() - st["t_stop"] < REVERS_S)):
         u = 0
-    lent = bool(lent) and u != 0          # oprit -> releul de viteza revine pe OFF (60 Hz)
+    lent = bool(lent) and u != 0
+    # The pump motor keeps running for several seconds after a stop and needs ~1 s from 60 to 11 Hz.
+    # At rest in REMOTE it is kept at 11 Hz, so it does not speed up while the valve closes and a slow
+    # move does not start with the 60 Hz flow. In MANUAL the relay is OFF (60 Hz).
+    pin_lent = lent or (REPAUS_LENT and u == 0 and st["mod"] == "REMOTE")
     # interlock: intai se opreste ce nu trebuie, apoi viteza, abia apoi se porneste
     if u != 1:
         _out(PINI["sus"], OFF)
     if u != -1:
         _out(PINI["jos"], OFF)
-    GPIO.output(PIN_LENT, ON if lent else OFF)
+    GPIO.output(PIN_LENT, ON if pin_lent else OFF)
     if u == 1:
         _out(PINI["sus"], ON)
     if u == -1:
@@ -143,7 +148,7 @@ def server_udp():
         with lock:
             st["mod"], st["t_cmd"], st["pc"] = "REMOTE", time.monotonic(), addr[0]
             st["rx"] += 1
-            # |u| < 0.25 -> oprit;  0.25..0.75 -> 25 Hz;  >= 0.75 -> 60 Hz
+            # |u| < 0.25 -> oprit;  0.25..0.75 -> 11 Hz;  >= 0.75 -> 60 Hz
             # a latched STOP forces 0 but the session stays REMOTE (t_cmd updated, reply sent)
             d = 0 if (stale or st["stop"] or a < 0.25) else (1 if u > 0 else -1)
             st["prag"] = prag if math.isfinite(prag) else math.nan
@@ -168,8 +173,8 @@ def paznic():
         with lock:
             acum = time.monotonic()
             if st["mod"] == "REMOTE" and acum - st["t_cmd"] > WATCHDOG_S:
+                st["mod"] = "MANUAL"        # before comanda(0): the speed relay goes OFF as well
                 comanda(0)
-                st["mod"] = "MANUAL"
                 st["stop"] = False          # Simulink stopped sending: a new session may start
                 st["prag"], st["prag_atins"] = math.nan, 0
             elif st["mod"] == "MANUAL" and st["u"] != 0 and acum - st["t_on"] > MAX_ON_S:
@@ -193,7 +198,7 @@ function r(s){const e=document.getElementById('y');
  if(s.stale){e.textContent='-- cm';e.className='bad'}
  else{e.textContent=({{ a }}*s.y+({{ b }})).toFixed(1)+' cm rigla ('+s.y.toFixed(1)+' senzor)';e.className=''}
  document.getElementById('mod').textContent='Mod: '+s.mod+(s.mod=='REMOTE'?' ('+s.pc+')':'')
-  +(s.u!=0?(s.lent?' - 25 Hz':' - 60 Hz'):'');
+  +(s.u!=0?(s.lent?' - 11 Hz':' - 60 Hz'):'');
  document.getElementById('msg').textContent=s.stop?'STOP activ – oprește modelul din Simulink pentru a relua':'';
  const rem=s.mod=='REMOTE';
  for(const [d,v] of [['sus',1],['jos',-1]]){const b=document.getElementById(d);
@@ -243,5 +248,6 @@ if __name__ == "__main__":
         app.run(host="0.0.0.0", port=5000, threaded=True, use_reloader=False)
     finally:
         with lock:
+            st["mod"] = "MANUAL"            # speed relay OFF as well
             comanda(0)
         GPIO.cleanup()

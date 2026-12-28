@@ -6,7 +6,7 @@ import time
 
 JOS = [21, 16]
 SUS = [20, 12]
-VITEZA = [26]     # speed relay: ON -> VFD at 25 Hz
+VITEZA = [26]     # speed relay: ON -> VFD at 11 Hz
 
 GPIO.setwarnings(False)
 GPIO.setmode(GPIO.BCM)

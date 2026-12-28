@@ -43,7 +43,7 @@ for d = [0.2 0.5 1 2 3], plan(end+1, :) = {SUS0, 0.5, d}; end          %#ok<AGRO
 for d = [0.2 0.5 1 2],   plan(end+1, :) = {SUS0, 1, d}; end            %#ok<AGROW>
 for d = [0.2 0.5 1 2 3], plan(end+1, :) = {JOS0, -0.5, d}; end         %#ok<AGROW>
 for d = [0.2 0.5 1 1.5], plan(end+1, :) = {JOS0, -1, d}; end           %#ok<AGROW>
-plan(end+1, :) = {SUS0, [1 0.5], [1 2]};                               % 60 -> 25 Hz while moving
+plan(end+1, :) = {SUS0, [1 0.5], [1 2]};                               % 60 -> 11 Hz while moving
 plan(end+1, :) = {JOS0, [-1 -0.5], [0.7 1.5]};
 for d = [0.2 0.5]                                                      % repeat the short pulses
     plan(end+1, :) = {SUS0, 0.5, d}; plan(end+1, :) = {SUS0, 1, d};    %#ok<AGROW>
