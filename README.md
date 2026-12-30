@@ -113,6 +113,14 @@ This is what makes the software anchor (stop and hold) possible.
   to the VFD digital input that selects 11 Hz (OP4, see [Frequency converter](#frequency-converter)): **relay ON = 11 Hz, relay OFF = 60 Hz**.
   GPIO 26 was chosen because it has a **pull-down at boot**; GPIO 0–8 have pull-ups and would switch the relay on
   until the service starts.
+- **The speed relay must have a 24 V DC coil**, like the others. The first one was a 5 V type used at 24 V; it failed
+  on 28 December 2026 and was replaced by 30 December. Symptom: the RPi rebooted every time the relay was switched
+  on (also by hand, `sudo pinctrl set 26 op dh`), while UP / DOWN worked. Probable cause: overheating – it survived
+  short slow moves, but `REPAUS_LENT` keeps it ON at rest too.
+- **Manual switch of the speed relay:** a switch connected to the speed relay must be ON, otherwise the relay switches
+  but the pump stays at 60 Hz and the piston overshoots (see
+  [Measurements](#check-with-the-new-speed-relay-30-december-2026-bucla_udp)). Check: relay ON and pump running →
+  the converter display shows 11.00 Hz.
 
 ### Frequency converter
 
@@ -668,23 +676,32 @@ Errors from the sensor (ruler cm); same sequence [6 15 10 15 6 18 5], 8 s per st
 - Slow pulses from rest (4 repeats, ruler cm): DOWN 0.3 s → −0.17 … −0.94; DOWN 0.6 s → −0.33 … −1.48;
   UP 0.6 s → +0.40 … +1.11; UP 1.0 s → +0.37 … +1.12.
 - **Lost connection:** the RPi stopped answering for ≥ 1 s in three runs (4 of 85 pings to the RPi lost, 0 of 85 to
-  the router). The third time it was gone for ~15 s and had **rebooted** (`rx` back to 0) – see TODO.
+  the router). The third time it was gone for ~15 s and had **rebooted** (`rx` back to 0): the speed relay
+  was failing, see [Outputs](#outputs).
+
+### Check with the new speed relay (30 December 2026, `bucla_udp`)
+
+Same sequence and parameters as the retuned controller above, now including the `N_OPRIT` rule (1 run each):
+
+| Condition | errors (ruler cm) | mean \|e\| | max \|e\| | mean time to LOCKED |
+|-----------|-------------------|-----------|-----------|---------------------|
+| speed relay working | −0.38 −0.05 +0.31 −0.05 −0.30 −0.23 −0.01 | **0.19** | **0.38** | 4.5 s |
+| switch of the speed relay left OFF | −0.77 −0.12 −0.66 +0.08 −0.45 −0.36 +0.60 | 0.43 | 0.77 | 3.8 s |
+
+- With the relay working: no RPi reboot, 0 of 560 replies lost. The 18 cm step overshot by ~1.3 cm and was corrected.
+- Before these runs the link was lost once for ≥ 1 s at rest, without a reboot; the next 70 s test lost 1 of 700.
 
 ## Known issues / TODO
 
-1. **Replace the speed relay (GPIO 26):** on 28 December 2026 the RPi started to reboot every time this relay was
-   switched on (also by hand, `sudo pinctrl set 26 op dh`, with the piston at rest); UP / DOWN worked normally. The
-   relay turned out to be a **5 V** type used at 24 V. It probably failed from overheating: it survived short slow
-   moves, but `REPAUS_LENT` keeps it ON at rest too. **Do not run the Simulink model until it is replaced** with a
-   24 V DC coil relay like the others. Check the MOSFET and the flyback diode of that channel as well, then test:
-   relay ON for 2 minutes with `pinctrl`, and the RPi must stay up.
-   The earlier ≥ 1 s connection losses may have another cause: check that WiFi power save is off
-   (`iw dev wlan0 get power_save`).
+1. **Occasional loss of the RPi link for ≥ 1 s** (without a reboot), cause unknown. Check that WiFi power save is off
+   (`iw dev wlan0 get power_save`) and try another WiFi channel (the router uses channel 3, between busy networks
+   on channels 1 and 6). The RPi watchdog stops the piston after 0.3 s.
 2. **Lost replies stop the move:** one missing reply (`y = NaN`, ~1–3 % of packets) makes `regulator.m` send
    `u = 0` for one sample, which stops and restarts the piston. Holding the previous command for 1–2 samples
    (the RPi watchdog still stops after 0.3 s) would avoid this.
 3. **Identify the MPC model again** with the pump at 11 Hz at rest: the slow moves from rest are different now.
-   The new `regulator.m` parameters are based on 3 runs only.
+   The new `regulator.m` parameters are based on 4 runs only; the 18 cm step often overshoots by ~1.2–1.3 cm and
+   needs a correction.
 4. **MPC model:** the speeds are in sensor cm/s, but sensor cm are not linear in the real distance (see the
    calibration residuals), so the speeds depend on the position; a model in ruler cm, or per-zone speeds, may
    remove the position-dependent bias of `regulator_mpc`.
